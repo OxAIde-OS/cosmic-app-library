@@ -1806,7 +1806,7 @@ fn spawn_detached(exec: String, env_vars: Vec<(String, String)>, terminal: bool)
     }
     // Apps built as Wayland clients of cosmic-comp (not Orbital windows): point them at the comp's socket and
     // hide Orbital so winit picks Wayland (old-tracker#21). Extend as more apps get Wayland builds.
-    const WAYLAND_APPS: &[&str] = &["cosmic-term"];
+    const WAYLAND_APPS: &[&str] = &["cosmic-term", "cosmic-files", "cosmic-edit"];
     let base = program.rsplit('/').next().unwrap_or(&program);
     if WAYLAND_APPS.contains(&base) {
         cmd.env_remove("DISPLAY")
