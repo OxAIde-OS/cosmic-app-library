@@ -59,7 +59,6 @@ use cosmic::{
     iced_widget::{horizontal_space, mouse_area, scrollable::RelativeOffset, vertical_space},
     iced_winit::commands::{
         self,
-        activation::request_token,
         layer_surface::{destroy_layer_surface, get_layer_surface},
         overlap_notify::overlap_notify,
         popup::destroy_popup,
@@ -584,19 +583,11 @@ impl CosmicAppLibrary {
             let app_id = de.id.clone();
             let exec = de.exec.clone().unwrap();
             let terminal = de.terminal;
-            request_token(
-                Some(String::from(<Self as cosmic::Application>::APP_ID)),
-                Some(*WINDOW_ID),
-            )
-            .map(move |t| {
-                cosmic::Action::App(Message::ActivationToken(
-                    t,
-                    app_id.clone(),
-                    exec.clone(),
-                    gpu_idx,
-                    terminal,
-                ))
-            })
+            // SP3 (old-tracker#21): the xdg-activation token round trip never completes on our comp,
+            // so nothing was ever launched. Launch directly, without a token.
+            Task::done(cosmic::Action::App(Message::ActivationToken(
+                None, app_id, exec, gpu_idx, terminal,
+            )))
         } else {
             Task::none()
         }
@@ -787,10 +778,8 @@ impl cosmic::Application for CosmicAppLibrary {
                 if let (Some(gpus), Some(idx)) = (self.gpus.as_ref(), gpu_idx) {
                     env_vars.extend(gpus[idx].environment.clone());
                 }
-                tokio::spawn(async move {
-                    cosmic::desktop::spawn_desktop_exec(exec, env_vars, Some(&app_id), terminal)
-                        .await
-                });
+                let _ = &app_id;
+                spawn_detached(exec, env_vars, terminal);
                 return self.update(Message::Hide);
             }
             Message::SelectGroup(i) => {
@@ -1778,5 +1767,41 @@ impl cosmic::Application for CosmicAppLibrary {
         };
 
         (self_, task)
+    }
+}
+
+
+/// Start a desktop entry's Exec line without libcosmic's fork/setsid/pipe dance (that forks a
+/// multi-threaded process, which does not work on Redox). stdio is null; a thread reaps the child.
+fn spawn_detached(exec: String, env_vars: Vec<(String, String)>, terminal: bool) {
+    let line = if terminal {
+        format!("cosmic-term -- {exec}")
+    } else {
+        exec
+    };
+    let mut words = shlex::Shlex::new(&line);
+    let program = match words.next() {
+        Some(p) if !p.contains('=') => p,
+        _ => return,
+    };
+    let mut cmd = std::process::Command::new(&program);
+    for arg in words {
+        // field codes (%u, %F, ...) are dropped
+        if !arg.starts_with('%') {
+            cmd.arg(arg);
+        }
+    }
+    cmd.envs(env_vars)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            eprintln!("cosmic-app-library: started {program} pid {}", child.id());
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(err) => eprintln!("cosmic-app-library: failed to start {program}: {err}"),
     }
 }
