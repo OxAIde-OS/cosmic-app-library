@@ -468,6 +468,7 @@ pub fn menu_control_padding() -> Padding {
 
 impl CosmicAppLibrary {
     pub fn load_apps(&mut self) {
+        let t0 = std::time::Instant::now();
         let xdg_current_desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
         self.all_entries = cosmic::desktop::load_applications(
             self.locale.as_slice(),
@@ -478,6 +479,18 @@ impl CosmicAppLibrary {
         .map(Arc::new)
         .collect();
         self.all_entries.sort_by(|a, b| a.name.cmp(&b.name));
+        // SP3 diagnostics (#21): how many entries, how long, are the power entries there?
+        eprintln!(
+            "cosmic-app-library: load_apps {} entries in {} ms (XDG_CURRENT_DESKTOP={:?}); sp3 entries: {:?}",
+            self.all_entries.len(),
+            t0.elapsed().as_millis(),
+            xdg_current_desktop,
+            self.all_entries
+                .iter()
+                .filter(|e| e.id.starts_with("sp3-"))
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        );
 
         self.entry_path_input =
             self.config
