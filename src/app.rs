@@ -401,6 +401,8 @@ enum Message {
     NextRow,
     Layer(LayerEvent, SurfaceId),
     Hide,
+    /// SP3: headless launch trigger (old-tracker#21): poll $XDG_RUNTIME_DIR/launch-request
+    PollLaunchRequest,
     ActivateApp(usize, Option<usize>),
     StartCurAppFocus,
     ActivationToken(Option<String>, String, String, Option<usize>, bool),
@@ -762,6 +764,33 @@ impl cosmic::Application for CosmicAppLibrary {
             },
             Message::Hide => {
                 return self.hide();
+            }
+            Message::PollLaunchRequest => {
+                // File content = a desktop id (e.g. com.system76.CosmicTerm), a file name with .desktop, or the
+                // exact app name. Launches through the same path as a click (ActivationToken -> spawn_detached).
+                let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+                let path = std::path::Path::new(&dir).join("launch-request");
+                let Ok(req) = std::fs::read_to_string(&path) else {
+                    return Task::none();
+                };
+                let _ = std::fs::remove_file(&path);
+                let req = req.trim().trim_end_matches(".desktop").to_string();
+                let found = self.all_entries.iter().find(|e| {
+                    e.id.trim_end_matches(".desktop") == req || e.name == req
+                });
+                match found {
+                    Some(de) if de.exec.is_some() => {
+                        eprintln!("cosmic-app-library: launch-request {req}: launching {}", de.name);
+                        return Task::done(cosmic::Action::App(Message::ActivationToken(
+                            None,
+                            de.id.clone(),
+                            de.exec.clone().unwrap(),
+                            None,
+                            de.terminal,
+                        )));
+                    }
+                    _ => eprintln!("cosmic-app-library: launch-request {req}: no such app"),
+                }
             }
             Message::ActivateApp(i, gpu_idx) => {
                 return self.activate_app(i, gpu_idx);
@@ -1659,6 +1688,13 @@ impl cosmic::Application for CosmicAppLibrary {
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch(vec![
             desktop_files(0).map(|_| Message::LoadApps),
+            // Headless trigger, only when /etc/cosmic-launch-request.enable exists (no idle wake-ups otherwise).
+            if std::path::Path::new("/etc/cosmic-launch-request.enable").exists() {
+                cosmic::iced::time::every(std::time::Duration::from_secs(1))
+                    .map(|_| Message::PollLaunchRequest)
+            } else {
+                Subscription::none()
+            },
             listen_with(|e, status, id| match e {
                 cosmic::iced::Event::PlatformSpecific(PlatformSpecific::Wayland(
                     wayland::Event::Layer(e, _, id),
