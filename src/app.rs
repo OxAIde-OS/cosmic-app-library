@@ -775,6 +775,10 @@ impl cosmic::Application for CosmicAppLibrary {
                 };
                 let _ = std::fs::remove_file(&path);
                 let req = req.trim().trim_end_matches(".desktop").to_string();
+                // the headless library only loads the entries when its window opens
+                if self.all_entries.is_empty() {
+                    self.load_apps();
+                }
                 let found = self.all_entries.iter().find(|e| {
                     e.id.trim_end_matches(".desktop") == req || e.name == req
                 });
