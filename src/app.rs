@@ -1853,6 +1853,26 @@ fn spawn_detached(exec: String, env_vars: Vec<(String, String)>, terminal: bool)
             .env_remove("ORBITAL_DISPLAY")
             .env("WAYLAND_DISPLAY", "wayland-1");
     }
+    // A library started by cosmic-panel is a client of the panel's pre-connected socket (WAYLAND_SOCKET names an
+    // inherited fd). Passing that to an app makes it adopt the library's connection instead of connecting to the
+    // comp (old-tracker#21): drop it and the other panel/applet plumbing variables.
+    for var in ["WAYLAND_SOCKET", "LISTEN_FDS", "LISTEN_PID", "NOTIFY_SOCKET"] {
+        cmd.env_remove(var);
+    }
+    // diagnostics (#21): what does the app inherit?
+    {
+        let keys: Vec<String> = std::env::vars()
+            .map(|(k, _)| k)
+            .filter(|k| k.contains("WAYLAND") || k.contains("PANEL") || k.contains("COSMIC") || k.contains("DISPLAY"))
+            .collect();
+        let mut fds = Vec::new();
+        for fd in 0..64i32 {
+            if let Ok(p) = std::fs::read_link(format!("/scheme/thisproc/current/fd/{fd}")).or_else(|_| std::fs::read_link(format!("/proc/self/fd/{fd}"))) {
+                fds.push(format!("{fd}={}", p.display()));
+            }
+        }
+        eprintln!("cosmic-app-library: spawning {program}; env keys {keys:?}; fds {fds:?}");
+    }
     cmd.envs(env_vars)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
