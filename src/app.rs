@@ -1859,19 +1859,42 @@ fn spawn_detached(exec: String, env_vars: Vec<(String, String)>, terminal: bool)
     for var in ["WAYLAND_SOCKET", "X_PRIVILEGED_WAYLAND_SOCKET", "LISTEN_FDS", "LISTEN_PID", "NOTIFY_SOCKET"] {
         cmd.env_remove(var);
     }
-    // diagnostics (#21): what does the app inherit?
+    // diagnostics (#21): what does the app inherit? Full environ and every open fd (flags, type, dev/ino).
     {
-        let keys: Vec<String> = std::env::vars()
-            .map(|(k, _)| k)
-            .filter(|k| k.contains("WAYLAND") || k.contains("PANEL") || k.contains("COSMIC") || k.contains("DISPLAY"))
-            .collect();
-        let mut fds = Vec::new();
-        for fd in 0..64i32 {
-            if let Ok(p) = std::fs::read_link(format!("/scheme/thisproc/current/fd/{fd}")).or_else(|_| std::fs::read_link(format!("/proc/self/fd/{fd}"))) {
-                fds.push(format!("{fd}={}", p.display()));
-            }
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        use std::os::unix::io::FromRawFd;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         }
-        eprintln!("cosmic-app-library: spawning {program}; env keys {keys:?}; fds {fds:?}");
+        let env: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
+        let mut fds = Vec::new();
+        for fd in 0..128i32 {
+            let fdflags = unsafe { fcntl(fd, 1) }; // F_GETFD
+            if fdflags < 0 {
+                continue;
+            }
+            let f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+            let desc = match f.metadata() {
+                Ok(m) => {
+                    let t = m.file_type();
+                    let kind = if t.is_socket() {
+                        "sock"
+                    } else if t.is_fifo() {
+                        "fifo"
+                    } else if t.is_char_device() {
+                        "chr"
+                    } else if t.is_dir() {
+                        "dir"
+                    } else {
+                        "file"
+                    };
+                    format!("{fd}:cloexec={} {kind} dev={} ino={}", fdflags & 1, m.dev(), m.ino())
+                }
+                Err(e) => format!("{fd}:cloexec={} stat-err={e}", fdflags & 1),
+            };
+            fds.push(desc);
+        }
+        eprintln!("cosmic-app-library: spawning {program}\n  environ: {env:?}\n  fds: {fds:?}");
     }
     cmd.envs(env_vars)
         .stdin(std::process::Stdio::null())
