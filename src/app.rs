@@ -773,7 +773,19 @@ impl cosmic::Application for CosmicAppLibrary {
                 let Ok(req) = std::fs::read_to_string(&path) else {
                     return Task::none();
                 };
-                let _ = std::fs::remove_file(&path);
+                // A request file we cannot unlink (owned by another user) must not relaunch forever (#20): remember
+                // the (mtime, content) already handled and only act on a change.
+                static HANDLED: std::sync::Mutex<Option<(Option<std::time::SystemTime>, String)>> =
+                    std::sync::Mutex::new(None);
+                let stamp = (std::fs::metadata(&path).and_then(|m| m.modified()).ok(), req.clone());
+                if std::fs::remove_file(&path).is_err() {
+                    let mut h = HANDLED.lock().unwrap();
+                    if h.as_ref() == Some(&stamp) {
+                        return Task::none();
+                    }
+                    *h = Some(stamp);
+                    eprintln!("cosmic-app-library: launch-request {req:?}: cannot unlink, handling it once");
+                }
                 let req = req.trim().trim_end_matches(".desktop").to_string();
                 // the headless library only loads the entries when its window opens
                 if self.all_entries.is_empty() {
